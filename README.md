@@ -4,7 +4,7 @@ A multiplayer Uno clone built with Node.js and Socket.IO. Players share a single
 
 ## Getting Started
 
-You'll need [Node.js](https://nodejs.org/) (which includes npm) installed.
+You'll need [Node.js](https://nodejs.org/) 24 or newer (which includes npm) installed.
 
 1. Clone the repo and navigate into it
 2. Install dependencies (this includes the test tooling):
@@ -17,9 +17,9 @@ You'll need [Node.js](https://nodejs.org/) (which includes npm) installed.
     ```
 4. Open your browser to `http://localhost:3000`
 
-Set the `PORT` environment variable to use a different port.
+The server listens on port 3000 by default. You can set the `PORT` environment variable to use a different port.
 
-The prod server is https://quno.azurewebsites.net/. Changes that are merged into the `main` branch will automatically deploy there.
+The prod server is https://quno.azurewebsites.net/. Changes that are merged into the `main` branch will automatically deploy there once the syntax check and tests pass.
 
 ## How It Works
 
@@ -32,7 +32,7 @@ The prod server is https://quno.azurewebsites.net/. Changes that are merged into
 
 `/admin` is a control panel for whoever runs the server. It shows the game state and lets you intervene (boot players, adjust scores, force a turn, change options, and so on). It runs on its own Socket.IO namespace, so opening it doesn't count as a player.
 
-Players' cards are hidden on the admin page by default, so an admin who is also playing has no advantage. A toggle shows or hides them, and each change is announced in the players' game log. The server only sends the hands while they are shown, and card removal is disabled while they're hidden.
+Each action taken by the admin is announced in the players' game log.
 
 It is protected by a password set in the `ADMIN_PASSWORD` environment variable. **If `ADMIN_PASSWORD` isn't set, the admin page is disabled** and the server logs a warning at startup.
 
@@ -61,6 +61,8 @@ Then open `http://localhost:3000/admin` and sign in.
 
 Add an `ADMIN_PASSWORD` application setting to the App Service (in the Azure portal, under **Settings → Environment variables**) and let the app restart. Use a long, unique password, since the admin page can see every player's hand and remove players.
 
+`TRUST_PROXY=1` is only needed behind a proxy other than App Service.
+
 ### Notes
 
 - Repeated wrong passwords are rate limited per IP address.
@@ -73,13 +75,17 @@ Add an `ADMIN_PASSWORD` application setting to the App Service (in the Azure por
 |---|---|
 | `server.js` | Server and socket event handling: joins, turns, game flow, the event log, and the admin namespace |
 | `Gamelogic.js` | Pure game logic with no socket I/O: card attributes, deck creation, scoring, turn order, draw stats |
-| `main.js` | Client-side logic: rendering, animations, socket event handlers |
-| `style.css` | Styling |
-| `index.html` | Game page |
-| `admin.html` | Admin page (served at `/admin`) |
+| `public/main.js` | Client-side logic: rendering, animations, socket event handlers |
+| `public/style.css` | Styling |
+| `public/index.html` | Game page |
+| `public/images/`, `public/audio/` | Card art and sounds the game page loads |
+| `admin.html` | Admin page |
+| `admin.js` | Admin page script |
 | `web.config` | Azure/IIS settings |
 
 `Gamelogic.js` is the single source of truth for all pure game functions. `server.js` imports from it rather than duplicating logic.
+
+Everything in `public/` is served to browsers as-is. `admin.html` sits outside it and is only reachable through the password-protected `/admin` route.
 
 ### Game log
 
@@ -89,8 +95,10 @@ Everything in the game log goes through `logEvent(message, type, affects)` in `s
 
 Tests cover the pure game logic in `Gamelogic.js`:
 
-```bash
-npx jest
-```
+​```bash
+npm test
+​```
 
-If you're adding or changing logic in `Gamelogic.js`, add corresponding tests in `Gamelogic.test.js`. Functions in `server.js` that involve socket I/O are not unit tested here.
+`npm run check` parses the server, client and game-logic files for syntax errors. Functions in `server.js` that involve socket I/O are not unit tested here.
+
+CI runs both: `.github/workflows/test.yml` on every pull request into `main`, and the deploy workflow before every deploy. A failure stops the deploy, so Azure keeps running the last good version.

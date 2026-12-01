@@ -3,6 +3,8 @@
  * No socket I/O — safe to require in tests and in server.js alike.
  */
 
+const crypto = require('crypto');
+
 // ── Card attribute helpers ────────────────────────────────────────────────────
 // The 112-card deck maps to a sprite sheet: 14 columns × 8 rows.
 // Columns 0–9: numbered cards.  10: skip  11: reverse  12: draw2  13: wild/draw4.
@@ -59,7 +61,7 @@ function createDeck() {
 // Fisher-Yates shuffle (in-place)
 function shuffle(arr) {
     for (let i = arr.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
+        const j = crypto.randomInt(i + 1);
         [arr[i], arr[j]] = [arr[j], arr[i]];
     }
     return arr;
@@ -177,7 +179,7 @@ function reshuffleSeats(playersMap) {
     const ids = playerArray.map(p => p.PlayerID);
 
     for (let i = ids.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
+        const j = crypto.randomInt(i + 1);
         [ids[i], ids[j]] = [ids[j], ids[i]];
     }
 

@@ -184,7 +184,7 @@ describe('createDeck', () => {
         });
     });
 
-    test('deck contains 8 wilds and 8 draw4s', () => {
+    test('deck contains 4 wilds and 4 draw4s', () => {
         const wilds  = deck.filter(c => c.Type === 'wild');
         const draw4s = deck.filter(c => c.Type === 'draw4');
         expect(wilds).toHaveLength(4);

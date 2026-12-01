@@ -2176,6 +2176,52 @@ setupPopover('sound-popover', 'soundToggle', 'sound-volume');
 
 setOptionsEditable(false);
 
+// ── Theme ──
+// Apply the saved theme. A dark-mode visitor may see a brief flash of the light theme while the page loads.
+if (loadSetting('quno-theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+
+// Keep the theme button's label in step with the current theme
+function updateThemeButton(theme) {
+    const btn = document.getElementById('themeToggle');
+    const label = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+}
+
+// Toggle between light and dark mode and persist the choice
+function toggleTheme() {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const newTheme = isDark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', newTheme);
+    updateThemeButton(newTheme);
+    saveSetting('quno-theme', newTheme);
+}
+
+updateThemeButton(document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light');
+
+// ── Button wiring ──
+function onClick(id, handler) {
+    const el = document.getElementById(id);
+    if (!el) { console.warn('onClick: no element with id "' + id + '"'); return; }
+    el.addEventListener('click', handler);
+}
+
+onClick('btnOptions', showOptions);
+onClick('btnStart', showResetConfirm);
+onClick('btnDeal', newHand);
+onClick('btnStats', requestStats);
+onClick('btnSaveOptions', saveOptions);
+onClick('btnYellow', () => setColor('yellow'));
+onClick('btnRed', () => setColor('red'));
+onClick('btnBlue', () => setColor('blue'));
+onClick('btnGreen', () => setColor('green'));
+onClick('btnUnoMe', unoMe);
+onClick('btnUnoYou', unoYou);
+onClick('cancelReset', () => { document.getElementById('resetConfirmModal').style.display = 'none'; });
+onClick('themeToggle', toggleTheme);
+onClick('btnModalClose', closeHandSummary);
+onClick('btnCloseSummary', closeHandSummary);
+
 // Chrome can load a page in the background while someone is still typing its address
 // (prerendering), running its scripts. Wait until the page is actually opened before joining.
 if (document.prerendering) {
