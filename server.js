@@ -1,25 +1,82 @@
-const { clear } = require('console');
-const { resolve } = require('dns');
 const express = require('express');
 const app = express();
 const server = require('http').Server(app);
-const io = require('socket.io')(server);
 const port = process.env.PORT || 3000;
 const path = require('path');
 const crypto = require('crypto');
 
+// Browsers always send an Origin header on WebSocket handshakes and cross-origin requests.
+// Only accept pages served from this same host, so another site can't make a visitor's
+// browser connect here (for example, to guess admin passwords from many different IPs).
+function sameOrigin(req) {
+    const origin = req.headers.origin;
+    if (!origin) return true; // not a browser page (same-origin polling requests, test tools)
+    try { return new URL(origin).host === req.headers.host; }
+    catch (e) { return false; }
+}
+
+const io = require('socket.io')(server, {
+    maxHttpBufferSize: 16 * 1024,
+    allowRequest: (req, callback) => callback(null, sameOrigin(req)),
+});
+
 const {
     buildCard, createDeck: buildDeck, shuffle,
     canPlay: canPlayHand, getPoints, nextPlayerID, reshuffleSeats: reshuffleSeatsMap, recordDrawStats, clearQunoCallOnDraw,
+    buildRequiredPlay: buildRequiredPlayFor,
 } = require('./Gamelogic');
+
+app.disable('x-powered-by');
+
+// Security headers on every response
+const CSP = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src https://fonts.gstatic.com",
+    "img-src 'self' data:",
+    "media-src 'self'",
+    "connect-src 'self' ws: wss:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+].join('; ');
+
+app.use((req, res, next) => {
+    res.set({
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'same-origin',
+        'Strict-Transport-Security': 'max-age=15552000', // browsers ignore this over plain http
+        'Content-Security-Policy': CSP,
+    });
+    next();
+});
 
 app.use(express.static(__dirname + '/public', { 'Content-Type': 'application/javascript' }));
 app.get('/admin', (req, res) => {
     res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' });
     res.sendFile(path.join(__dirname, 'admin.html'));
 });
+
+// The admin page's script lives outside public/ too, so it is only served from here
+app.get('/admin.js', (req, res) => {
+    res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' });
+    res.sendFile(path.join(__dirname, 'admin.js'));
+});
+
 io.on('connection', onConnection);
 server.listen(port, () => console.log('listening on port ' + port));
+
+// Keep one bad event from taking every game down with the server. Errors are logged
+// and shown on the admin event log instead of crashing the process.
+function reportError(kind, err) {
+    console.error(kind + ':', err);
+    try { recordEvent('[server] ' + kind + ': ' + ((err && err.message) || err)); } catch (e) {}
+}
+process.on('uncaughtException', err => reportError('Uncaught exception', err));
+process.on('unhandledRejection', err => reportError('Unhandled rejection', err));
 
 // ── Game constants ──
 const maxPlayers = 8;
@@ -68,19 +125,41 @@ let skipDraw4 = false;
 let reverseDraw4 = false;
 let drawUntilPlay = false;  // keep drawing until a card can be played (Uno rules: draw one, then pass if it can't be played)
 
-// Snapshot of every option, as sent to clients and the admin page
-function currentOptions() {
-    return { playWildDraw4, drawUntilPlay, stackDraw2, skipDraw2, reverseDraw2, skipSkip, stackDraw4, skipDraw4, reverseDraw4 };
-}
-
 // All card types — used to build the "excluded" list when checking who can stack
 const cardList = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 'skip', 'reverse', 'draw2', 'wild', 'draw4'];
 
 // Cards a player is required to play on their turn (e.g. when stacking is enabled)
 let requiredPlay = [];
 
+// Snapshot of every option, as sent to clients and the admin page
+function currentOptions() {
+    return { playWildDraw4, drawUntilPlay, stackDraw2, skipDraw2, reverseDraw2, skipSkip, stackDraw4, skipDraw4, reverseDraw4 };
+}
+
+// Strip control, zero-width and bidi-override characters, then trim and cap the length
+function cleanName(raw) {
+    return raw
+        .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '')
+        .trim()
+        .substring(0, 29);
+}
+
+// Names that could pass for the admin or the server in the game log
+const RESERVED_NAME = /^\[admin\]|^\W*(admin|administrator|server|system)\W*$/i;
 
 function onConnection(socket) {
+
+    // Per-socket throttle: a burst of 30 events, refilling at 15 per second. Extra events are
+    // dropped, and a socket that keeps flooding is disconnected (a player can rejoin within the grace period).
+    const RATE_BURST = 30, RATE_PER_MS = 0.015;
+    let tokens = RATE_BURST, lastRefill = Date.now(), dropped = 0;
+    socket.use((packet, next) => {
+        const now = Date.now();
+        tokens = Math.min(RATE_BURST, tokens + (now - lastRefill) * RATE_PER_MS);
+        lastRefill = now;
+        if (tokens >= 1) { tokens -= 1; return next(); }
+        if (++dropped > 100) socket.disconnect(true);
+    });
 
     // Boot a player from the game (host only)
     socket.on('bootPlayer', (targetName) => {
@@ -167,9 +246,15 @@ function onConnection(socket) {
 
     // Handle a player joining or rejoining the lobby
     socket.on('requestJoin', function(playerName, clientId) {
+        if (socket.playerName) return; // one identity per socket; renaming goes through changeName
         if (typeof playerName !== 'string') return;
         if (typeof clientId !== 'string' || clientId.length < 8 || clientId.length > 64) return;
-        playerName = playerName.substring(0, 29);
+        const requestedName = playerName;
+        playerName = cleanName(playerName);
+        if (!playerName || RESERVED_NAME.test(playerName)) {
+            socket.emit('joinRejected', 'That name is not allowed.');
+            return;
+        }
 
         // A name belongs to the browser using it; a different browser can't take it over
         if (nameHeldByOther(playerName, clientId, socket)) {
@@ -178,6 +263,8 @@ function onConnection(socket) {
         }
         socket.clientId = clientId;
         socket.playerName = playerName;
+        // If cleaning changed the name, tell the client so its own-row highlights still match
+        if (playerName !== requestedName) socket.emit('nameAccepted', playerName);
 
         // The same browser opened the game again (another tab): the newer page takes over
         // and the older one is told to stand down
@@ -226,10 +313,8 @@ function onConnection(socket) {
         if (rejoiningPlayer) {
             // Send the full game state to the rejoining player, hiding other players' cards
             const currentPlayerObj = players.get(currentPlayer);
-            const sanitizedList = Array.from(players.values()).map(p => ({
-                ...p,
-                Hand: p.SocketID === socket.id ? p.Hand : p.Hand.map(() => ({}))
-            }));
+            const sanitizedList = Array.from(players.values()).map(p =>
+                publicPlayer(p, p.SocketID === socket.id ? p.Hand : p.Hand.map(() => ({}))));
 
             io.to(socket.id).emit('rejoinState', {
                 playerList: sanitizedList,
@@ -327,6 +412,7 @@ function onConnection(socket) {
         if (!player) return;
         if (!card || typeof card !== 'object') return;
         if (player.WaitingForColorChoice) return; // don't process further input while color picker is open
+        if (player.DrawsInFlight > 0) return;     // cards are still being dealt to this player
 
         // The client only says which card by ID; everything else comes from the server's own copy,
         // and the player has to actually be holding it
@@ -573,8 +659,12 @@ function onConnection(socket) {
     socket.on('changeName', (requested) => {
         const oldName = socket.playerName;
         if (!oldName || typeof requested !== 'string') return;
-        const newName = requested.trim().substring(0, 29);
+        const newName = cleanName(requested);
         if (!newName || newName === oldName) return;
+        if (RESERVED_NAME.test(newName)) {
+            socket.emit('nameRejected', 'That name is not allowed');
+            return;
+        }
 
         // Names identify players (rejoining works by name), so they must be unique
         const taken = Array.from(io.sockets.sockets.values()).some(s => s !== socket && s.playerName === newName) ||
@@ -712,7 +802,7 @@ function dealNewHand() {
         let nextID = players.size; // start assigning IDs after existing players
         pendingPlayers.forEach((pendingSocketId) => {
             const pendingSocket = io.sockets.sockets.get(pendingSocketId);
-            if (!pendingSocket) return; // socket disconnected before hand ended
+            if (!pendingSocket || players.has(pendingSocketId)) return; // gone, or already seated
             const player = {
                 Name: pendingSocket.playerName,
                 PlayerID: nextID++,
@@ -889,11 +979,12 @@ function dealHands() {
         players.forEach((player) => {
             let card = deck.pop();
             player.Hand.push(card);
-            io.to(player.SocketID).emit('renderCard', card, player);
+            io.to(player.SocketID).emit('renderCard', card, publicPlayer(player));
             io.emit('renderOpponentCard', player.PlayerID);
         });
     }
 
+    let card;
     do {
         // Keep flipping until the opening card isn't a wild
         card = deck.pop();
@@ -921,7 +1012,7 @@ function performDraw(player) {
 
     const card = deck.pop();
     player.Hand.push(card);
-    io.to(player.SocketID).emit('renderCard', card, player);
+    io.to(player.SocketID).emit('renderCard', card, publicPlayer(player));
     io.emit('renderOpponentCard', player.PlayerID);
 
     io.emit('cardDrawn');
@@ -936,17 +1027,7 @@ function performDraw(player) {
 // For a draw2 stack: more draw2s, and (if enabled) skips and reverses.
 // For a draw4 stack: more draw4s, and (if enabled) skips and reverses.
 function buildRequiredPlay() {
-    const rp = [];
-    if (stackType === 'draw2') {
-        if (stackDraw2)   rp.push('draw2');
-        if (skipDraw2)    rp.push('skip');
-        if (reverseDraw2) rp.push('reverse');
-    } else if (stackType === 'draw4') {
-        if (stackDraw4)   rp.push('draw4');
-        if (skipDraw4)    rp.push('skip');
-        if (reverseDraw4) rp.push('reverse');
-    }
-    return rp;
+    return buildRequiredPlayFor(stackType, currentOptions());
 }
 
 // After a draw card (or a skip/reverse mid-stack) has been played and the turn
@@ -1040,6 +1121,16 @@ function revealPayload() {
     return Array.from(players.values()).map(p => ({ PlayerID: p.PlayerID, Hand: p.Hand }));
 }
 
+// The fields clients need about a player. Keeps server-only state (call timers, draw counters,
+// disconnect stamps) off the wire, and never includes a hand unless one is passed in.
+function publicPlayer(p, hand = []) {
+    return {
+        Name: p.Name, PlayerID: p.PlayerID, SocketID: p.SocketID,
+        Points: p.Points, HandsWon: p.HandsWon, PointsGivenUp: p.PointsGivenUp,
+        Hand: Array.isArray(hand) ? hand : [], // not an array (for example a map index): send no hand
+    };
+}
+
 // Draw a fixed number of cards for a player, with a staggered delay between each
 // Options:
 //   paysStack:    these cards are the pending draw stack being paid out, so the stack is cleared.
@@ -1082,12 +1173,14 @@ function drawCards(SocketID, requested, { paysStack = false, forcedBy = [], self
     io.to(SocketID).emit('notCalledUnoMe');
 
     io.to(SocketID).emit('drawStart');
+    player.DrawsInFlight = (player.DrawsInFlight || 0) + 1;
 
     return new Promise((resolve) => {
         for (let i = 0; i < num; i++) {
             setTimeout(() => {
                 performDraw(player);
                 if (i === num - 1) {
+                    player.DrawsInFlight = Math.max(0, player.DrawsInFlight - 1);
                     io.to(SocketID).emit('drawEnd');
                     resolve();
                 }
@@ -1325,7 +1418,7 @@ async function startGame() {
     io.emit('hideDraw');
 
     // Randomly pick the first player
-    let currentPlayerID = Math.floor(Math.random() * players.size);
+    let currentPlayerID = crypto.randomInt(players.size);
 
     players.forEach((player) => {
         player.Hand = [];
@@ -1349,7 +1442,7 @@ async function startGame() {
     io.emit('notCalledUnoMe');
     io.emit('notCalledUnoYou');
 
-    io.emit('gameStarted', Array.from(players.values()));
+    io.emit('gameStarted', Array.from(players.values(), p => publicPlayer(p)));
     createDeck();
     dealHands();
 
@@ -1367,7 +1460,9 @@ async function startGame() {
 
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const adminNs = io.of('/admin');
-const adminFailures = new Map(); // ip → { count, lockedUntil }
+const adminFailures = new Map(); // ip → { count, lockedUntil, last }
+const ADMIN_TOKEN_MS = 8 * 60 * 60 * 1000; // a sign-in lasts 8 hours
+const adminTokens = new Map();             // session token → expiry time
 let adminCardsVisible = false; // players' hands are hidden from the admin page unless the admin turns this on
 
 if (!ADMIN_PASSWORD) console.warn('ADMIN_PASSWORD is not set: the /admin page is disabled');
@@ -1380,31 +1475,71 @@ function passwordMatches(supplied) {
 
 const denied = msg => { const e = new Error(msg); e.data = { auth: true }; return e; };
 
-// The address the connection really came from. Behind a proxy (Azure) the LAST X-Forwarded-For
-// entry is the one the proxy added; earlier entries can be written by the client, so they can't
-// be trusted. The port some proxies append is dropped, since it changes on every connection.
+// Azure App Service sets WEBSITE_SITE_NAME. Set TRUST_PROXY=1 to turn this on behind any other proxy.
+// Without a proxy, X-Forwarded-For is just a header the client writes, so it is ignored.
+const BEHIND_PROXY = Boolean(process.env.WEBSITE_SITE_NAME || process.env.TRUST_PROXY);
+
+// The address the connection really came from. Behind a proxy the LAST X-Forwarded-For entry is
+// the one the proxy added; earlier entries can be written by the client. The port some proxies
+// append is dropped, since it changes on every connection.
 function clientIp(socket) {
     const fwd = socket.handshake.headers['x-forwarded-for'];
-    if (!fwd) return socket.handshake.address;
+    if (!BEHIND_PROXY || !fwd) return socket.handshake.address;
     const last = fwd.split(',').pop().trim();
     return last.replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, '$1');
 }
 
-adminNs.use((socket, next) => {
-    const ip = clientIp(socket);
-    const rec = adminFailures.get(ip) || { count: 0, lockedUntil: 0 };
+function newAdminToken() {
+    const token = crypto.randomBytes(32).toString('hex');
+    adminTokens.set(token, Date.now() + ADMIN_TOKEN_MS);
+    return token;
+}
 
-    if (Date.now() < rec.lockedUntil) return next(denied('Too many attempts. Try again in a minute.'));
-    if (passwordMatches(socket.handshake.auth && socket.handshake.auth.password)) {
+function tokenValid(token) {
+    if (typeof token !== 'string') return false;
+    const expires = adminTokens.get(token);
+    if (!expires) return false;
+    if (Date.now() > expires) { adminTokens.delete(token); return false; }
+    return true;
+}
+
+// Forget old failure records and expired sessions so these maps don't grow forever
+setInterval(() => {
+    const now = Date.now();
+    adminFailures.forEach((rec, ip) => {
+        if (now >= rec.lockedUntil && now - rec.last > 10 * 60000) adminFailures.delete(ip);
+    });
+    adminTokens.forEach((expires, token) => { if (now > expires) adminTokens.delete(token); });
+}, 5 * 60000).unref();
+
+adminNs.use((socket, next) => {
+    const now = Date.now();
+    const ip = clientIp(socket);
+    const rec = adminFailures.get(ip) || { count: 0, lockedUntil: 0, last: now };
+    const auth = socket.handshake.auth || {};
+
+    if (now < rec.lockedUntil) return next(denied('Too many attempts. Try again in a minute.'));
+
+    if (tokenValid(auth.token)) {
         adminFailures.delete(ip);
         return next();
     }
-    if (++rec.count >= 5) { rec.lockedUntil = Date.now() + 60000; rec.count = 0; }
+    if (passwordMatches(auth.password)) {
+        adminFailures.delete(ip);
+        socket.data.usedPassword = true; // a session token is handed out once this socket connects
+        return next();
+    }
+
+    rec.last = now;
+    if (++rec.count >= 5) { rec.lockedUntil = now + 60000; rec.count = 0; }
     adminFailures.set(ip, rec);
-    next(denied(ADMIN_PASSWORD ? 'Wrong password' : 'Admin is disabled (ADMIN_PASSWORD is not set)'));
+    next(denied(auth.token && !auth.password
+        ? 'Session expired. Sign in again.'
+        : ADMIN_PASSWORD ? 'Wrong password' : 'Admin is disabled (ADMIN_PASSWORD is not set)'));
 });
 
 adminNs.on('connection', (socket) => {
+    if (socket.data.usedPassword) socket.emit('sessionToken', newAdminToken());
     socket.emit('catalog', Array.from({ length: 112 }, (_, i) => buildCard(i)));
     socket.emit('eventLog', eventLog);
     socket.emit('state', buildAdminState());
@@ -1485,10 +1620,14 @@ function adminDraw(player, num) {
     player.HasCalledUno = false;
     io.to(player.SocketID).emit('notCalledUnoMe');
     io.to(player.SocketID).emit('drawStart');
+    player.DrawsInFlight = (player.DrawsInFlight || 0) + 1;
     for (let i = 0; i < num; i++) {
         setTimeout(() => {
             performDraw(player);
-            if (i === num - 1) io.to(player.SocketID).emit('drawEnd');
+            if (i === num - 1) {
+                player.DrawsInFlight = Math.max(0, player.DrawsInFlight - 1);
+                io.to(player.SocketID).emit('drawEnd');
+            }
         }, i * CARD_DRAW_DELAY_MS);
     }
 }
@@ -1562,7 +1701,7 @@ function runAdminAction(type, p) {
             if (idx === -1) return fail('That card is not in the draw pile (it is in a hand or the discard pile)');
             const [card] = deck.splice(idx, 1);
             pl.Hand.push(card);
-            io.to(pl.SocketID).emit('renderCard', card, pl);
+            io.to(pl.SocketID).emit('renderCard', card, publicPlayer(pl));
             io.emit('renderOpponentCard', pl.PlayerID);
             io.emit('cardDrawn');
             emitPileStatus();

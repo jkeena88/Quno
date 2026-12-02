@@ -59,7 +59,7 @@
                             </select>
                         </div>
                     </div>
-                    <button type="button" class="header-btn icon-btn" id="themeToggle" onclick="toggleTheme()" aria-label="Switch to dark mode" title="Switch to dark mode">
+                    <button type="button" class="header-btn icon-btn" id="themeToggle" aria-label="Switch to dark mode" title="Switch to dark mode">
                         <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/></svg>
                         <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/></svg>
                     </button>
@@ -67,11 +67,10 @@
             </header>
             <main>
                 <div class="game-options">
-                    <input type="button" id="btnOptions" class="game-btn" value="Options" onclick="showOptions()">
-                    <input type="button" id="btnStart" class="game-btn" value="Start New Match" onclick="showResetConfirm()">
-                    <input type="button" id="btnDeal" class="game-btn" value="Deal New Hand" onclick="newHand()">
-                    <input type="button" id="btnJoin" class="game-btn" value="Join" onclick="joinGame()">
-                    <input type="button" id="btnStats" class="game-btn" value="Stats" onclick="requestStats()">
+                    <input type="button" id="btnOptions" class="game-btn" value="Options">
+                    <input type="button" id="btnStart" class="game-btn" value="Start New Match">
+                    <input type="button" id="btnDeal" class="game-btn" value="Deal New Hand">
+                    <input type="button" id="btnStats" class="game-btn" value="Stats">
                 </div>
 
                 <div id="options">
@@ -89,7 +88,7 @@
                             <label><input type="checkbox" class="controlledCheckbox" name="stackDraw4" value="stackDraw4">Stack Draw 4s</label>
                             <label><input type="checkbox" class="controlledCheckbox" name="skipDraw4" value="skipDraw4">Skip Draw 4s</label>
                             <label><input type="checkbox" class="controlledCheckbox" name="reverseDraw4" value="reverseDraw4">Reverse Draw 4s</label>
-                            <input type="button" id="btnSaveOptions" class="btn" value="Save" onclick="saveOptions()">
+                            <input type="button" id="btnSaveOptions" class="btn" value="Save">
                         </div>
                         <div id="right-options">
                             <img src="./images/Stacking.jpg" alt="YoU cAn'T sTaCk DrAw 2s" id="options-image">
@@ -130,15 +129,15 @@
                 </div>
 
                 <div id="color-buttons" class="color-buttons">
-                    <input type="button" id="btnYellow" class="btn" value="Yellow" onclick="setColor('yellow')">
-                    <input type="button" id="btnRed" class="btn" value="Red" onclick="setColor('red')">
-                    <input type="button" id="btnBlue" class="btn" value="Blue" onclick="setColor('blue')">
-                    <input type="button" id="btnGreen" class="btn" value="Green" onclick="setColor('green')">
+                    <input type="button" id="btnYellow" class="btn" value="Yellow">
+                    <input type="button" id="btnRed" class="btn" value="Red">
+                    <input type="button" id="btnBlue" class="btn" value="Blue">
+                    <input type="button" id="btnGreen" class="btn" value="Green">
                 </div>
 
                 <div id="uno-buttons" class="uno-buttons">
-                    <input type="button" id="btnUnoMe" class="btn" value="Call Quno For Me" onclick="unoMe()">
-                    <input type="button" id="btnUnoYou" class="btn" value="Call Quno On Another" onclick="unoYou()">
+                    <input type="button" id="btnUnoMe" class="btn" value="Call Quno For Me">
+                    <input type="button" id="btnUnoYou" class="btn" value="Call Quno On Another">
                 </div>
                 
                 <div id="waitingOverlay" class="overlay">Waiting for the host to start the game</div>
@@ -177,51 +176,22 @@
                 <p class="modal-warning">This will reset all player scores and match statistics. Current hand progress will be lost.</p>
                 <div class="modal-buttons">
                     <button id="confirmReset" class="btn">Start New Match</button>
-                    <button id="cancelReset" class="btn" onclick="document.getElementById('resetConfirmModal').style.display='none'">Cancel</button>
+                    <button id="cancelReset" class="btn">Cancel</button>
                 </div>
             </div>
         </div>
 
         <div id="handSummaryModal" class="overlay">
             <div class="modal-content">
-                <button type="button" class="modal-close" aria-label="Close" onclick="closeHandSummary()">
+                <button type="button" class="modal-close" id="btnModalClose" aria-label="Close">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>
                 </button>
                 <div id="handSummaryContent"></div>
-                <button class="btn" onclick="closeHandSummary()">Close</button>
+                <button class="btn" id="btnCloseSummary">Close</button>
             </div>
         </div>
 
         <script type="text/javascript" src="/socket.io/socket.io.js"></script>
         <script type="text/javascript" src="/main.js"></script>
-        <script>
-            // Keep the theme button's label in step with the current theme
-            function updateThemeButton(theme) {
-                const btn = document.getElementById('themeToggle');
-                const label = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
-                btn.setAttribute('aria-label', label);
-                btn.title = label;
-            }
-
-            // Toggle between light and dark mode and persist the choice
-            function toggleTheme() {
-                const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-                const newTheme = isDark ? 'light' : 'dark';
-                document.documentElement.setAttribute('data-theme', newTheme);
-                updateThemeButton(newTheme);
-                try { localStorage.setItem('quno-theme', newTheme); } catch(e) {}
-            }
-
-            // Apply saved theme preference before first paint to avoid a flash of light mode
-            (function() {
-                try {
-                    const saved = localStorage.getItem('quno-theme');
-                    if (saved === 'dark') {
-                        document.documentElement.setAttribute('data-theme', 'dark');
-                        updateThemeButton('dark');
-                    }
-                } catch(e) {}
-            })();
-        </script>
     </body>
 </html>
